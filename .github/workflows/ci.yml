@@ -1,0 +1,156 @@
+# Build, the blueprints, the project's own replays and the comparator.
+# The Lean version always comes from `lean-toolchain`: lean-action installs it with elan.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs elan, restores `.lake`, runs `lake exe cache get` because the manifest
+      # names mathlib, runs `lake build`, and saves `.lake` under a key that holds the
+      # commit, so the jobs below start from this build.
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          auto-config: false
+          build: true
+      - name: Build the open conjectures
+        run: lake build Conjectures
+      # The test modules are not default targets; `lake test` builds JaxHPLeanTest.
+      - name: Tests (lake test)
+        run: lake test
+      # runLinter reads compiled files. JaxHPLean and scaling-check are
+      # default targets; scaling-certify is not.
+      - name: Lint the library (lake lint)
+        run: lake lint
+      - name: Lint the two executables
+        run: |
+          lake build scaling-certify
+          lake exe runLinter --no-build JaxHPLean.Checker.Main
+          lake exe runLinter --no-build JaxHPLean.Jax.Certify
+      # scripts/website.sh makes the website from the compiled blueprints of both libraries.
+      - name: Blueprint
+        run: lake build JaxHPLean:blueprint Conjectures:blueprint
+
+  replay:
+    name: Replay (verify.py, verify_core.py)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          auto-config: false
+          build: true
+      - name: Build, axiom audit, executable fixtures
+        run: python3 scripts/verify.py
+      # Uses `lean +<toolchain>` from elan and never calls Lake.
+      - name: Executable core with bundled Lean alone
+        run: python3 scripts/verify_core.py
+
+  jax:
+    name: JAX workflow (verify_fc.py)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          auto-config: false
+          build: true
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # verify_fc.py refuses to run unless its interpreter is `.venv-scaling` at the
+      # project root and `uv pip freeze` there equals requirements.txt exactly.
+      - name: Create .venv-scaling with the pinned packages
+        run: |
+          uv venv --python 3.12 .venv-scaling
+          uv pip install --python .venv-scaling/bin/python -r JaxHPLean/Jax/python/requirements.txt
+      - name: JAX networks, certificates, Python tests, negative controls
+        run: .venv-scaling/bin/python scripts/verify_fc.py
+      # As a user runs it: a script whose folder supplies its sibling's network.
+      - name: An example run as a script
+        env:
+          PYTHONPATH: JaxHPLean/Jax/python
+        run: .venv-scaling/bin/python examples/neural_tangent_rk4.py
+
+  converter:
+    name: JAX front end on generated networks (test_converter_grammar.py)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          auto-config: false
+          build: true
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Create .venv-scaling with the pinned packages
+        run: |
+          uv venv --python 3.12 .venv-scaling
+          uv pip install --python .venv-scaling/bin/python -r JaxHPLean/Jax/python/requirements.txt
+      # scaling-certify is not a default target, and its certificates import JaxHPLean.
+      - name: Build the certifier
+        run: lake build JaxHPLean scaling-certify
+      # Seeded random networks over the whole language, checked against independent oracles
+      # and Lean. verify_fc.py in the job above runs the same file at its default 30 cases;
+      # here 90, with every fifth certificate replayed.
+      - name: Generated networks, their manifests, Lean, and rejections outside the language
+        env:
+          PYTHONPATH: JaxHPLean/Jax/python
+          SCALING_CONVERTER_CASES: "90"
+        run: >-
+          .venv-scaling/bin/python -m unittest discover -v
+          -s JaxHPLean/Jax/python/tests -p test_converter_grammar.py
+
+  comparator:
+    name: Statements against the library (lake comparator)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          auto-config: false
+          build: true
+      # The same three commands as the comparator job of PalomarRegistry/PalomarTemplate.
+      - name: Install bubblewrap for the sandbox
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq bubblewrap >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # `lake comparator` ships with Lean from v4.35.0. It builds Challenge and Solution in
+      # the sandbox and requires that the 19 statements and every definition under them
+      # are identical, that the proofs use only propext, Quot.sound and Classical.choice,
+      # and that Lean's kernel, leanchecker-paranoid, lean4lean, nanoda, con-leche and
+      # con-ron all accept them.
+      - name: Judge Solution against Challenge in every bundled kernel
+        run: lake comparator --config Audit/comparator/comparator.json --paranoid

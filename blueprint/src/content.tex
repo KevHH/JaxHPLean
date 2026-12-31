@@ -1,0 +1,877 @@
+\input{../../.lake/build/blueprint/library/JaxHPLean}
+\input{../../.lake/build/blueprint/library/Conjectures}
+
+\chapter{About this blueprint}\label{ch:about}
+
+This is the blueprint of JaxHPLean, version 0.1.0. The version is \emph{experimental}. JaxHPLean
+shows how a network written in JAX becomes a JSON manifest, its intermediate representation (IR),
+and then verdicts and certificates in Lean, so as to reason about how training scales with the
+width and the depth of the network. Lean decides which scaling properties the network has. A
+verdict counts as proved only when the Lean kernel has checked a theorem about that network.
+Names, the manifest format and the verdicts may change.
+
+\section{From JAX code to a checked certificate}
+
+The shipped example \texttt{maximal\_update} goes through three stages. The Python front end
+reads the code exactly, but its reading is not proved; the certifier is untrusted Lean whose
+output the kernel checks; the kernel and the definitions are trusted.
+
+\begin{enumerate}
+\item \textbf{JAX code, read in one symbolic trace.} The function is $f(x) = W_2 (W_1 x)$, with
+  $W_1$ of size $n \times 1$ and entries $\mathcal N(0, 1)$, and $W_2$ of size $1 \times n$ and
+  entries $\mathcal N(0, n^{-2})$. The front end traces it once, with the width $n$ a symbol, and
+  maps each operation of the trace to the IR: calls of \texttt{jax.random.normal}, products with
+  weight matrices, ReLU as $\max(h, 0)$, and width factors $c\, n^p$, read exactly. Anything else
+  is rejected. The declaration adds what the code does not show: the rates $\eta n$ and
+  $\eta / n$ with $\eta = 1/10$, SGD, and the sample $(9/10, 7/10)$.
+\item \textbf{The JSON manifest, which is the IR.} The front end writes \texttt{manifest.json}:
+  one entry $(d_{\mathrm{in}} \to d_{\mathrm{out}}, \varphi; p, q, r)$ per layer, meaning
+  $h \mapsto \varphi(n^{p/2} W h)$ with $W(0) \sim \mathcal N(0, n^q)$, trained at the rate
+  $\eta\, n^{r/2}$, together with the declared method, rate and sample. Here the layers are
+  $(1 \to n, \mathrm{id}; 0, 0, 2)$ and $(n \to 1, \mathrm{id}; 0, -2, -2)$. In the notation
+  $a, b, c$ of Yang and Hu, $a = -p/2$, $b = -q/2$ and $c = -r/2$. The manifest is the only
+  interface between Python and Lean, and \texttt{Manifest.lean} alone decides which manifests are
+  valid.
+\item \textbf{Lean verdicts and certificates.} \texttt{lake exe scaling-certify} reads the
+  manifest as a Lean \texttt{Setup}. \texttt{Verdict.lean} decides each property by exponent
+  arithmetic, and \texttt{Certificate.lean} writes \texttt{certificate.lean}: theorems about this
+  one network, here that it follows the maximal update recipe, that its initial mean-square
+  exponents are $[0, -2]$, that its initialization is stable (\cref{des:dense-init}), that its
+  features move (\cref{des:dense-features-move}), and that no fixed residual factor exists
+  (\cref{des:dense-residual-factor}). Only after the Lean kernel has accepted a theorem, using no
+  axioms other than \texttt{propext}, \texttt{Classical.choice} and \texttt{Quot.sound}, is its
+  verdict reported as proved in \texttt{report.json}. Here all eight verdicts are proved. A wrong
+  step in the certifier only makes the kernel reject the certificate.
+\end{enumerate}
+
+\texttt{scripts/verify\_fc.py} repeats these stages for every shipped example and compares the
+results with the committed files.
+
+Each verdict is \emph{proved}, \emph{diagnostic} or \emph{unknown}. A diagnostic verdict is
+exponent arithmetic read through a published criterion, the classification of Yang and Hu, which
+is not proved here. An unknown verdict claims nothing.
+
+\section{What Lean checks, and what it does not}
+
+Lean checks every proof in this blueprint, except those of the open conjectures below, and every
+certificate theorem behind a proved verdict. It does not check the following.
+
+\begin{itemize}
+\item That a definition says what its name and its statement in this blueprint say. The definitions
+  of \cref{ch:desiderata} must be read by a person. On a desideratum, a mark that an entry is
+  finished means that it is written in Lean, not that it is true.
+\item That a certificate theorem states what its verdict says.
+\item That the manifest is the JAX code. Lean reads only the manifest. The front end reads it
+  exactly but without proof, and trusts JAX's tracing with a symbolic width,
+  \texttt{jax.random.normal} and the PRNG, floating point, the user's own training loop and the
+  declared rates; see
+  \href{https://github.com/KevHH/JaxHPLean/blob/main/docs/limitations.md#what-the-checker-does-not-prove}{what the checker does not prove}.
+\item The criterion behind a diagnostic verdict, and the order of accuracy of a Runge--Kutta
+  method, which a report gives only as a diagnostic.
+\end{itemize}
+
+The training properties of the checker are defined for one hidden layer with scalar input and
+output. For a deeper chain, the results on the sample $(0, 0)$ hold for any weights and say
+nothing about its training. For the transformer, most training results concern the
+first step on one token, with a binary vocabulary and zero weight decay.
+
+The open conjectures are theorems proved by \texttt{sorry}, in the separate library
+\texttt{Conjectures} that nothing else imports. They are marked as not finished, and so is every
+result that uses them. The full list of what is open, what is not proved, what differs from the
+papers and what has been checked is in
+\href{https://github.com/KevHH/JaxHPLean/blob/main/docs/limitations.md}{docs/limitations.md}, whose
+first section lists the
+\href{https://github.com/KevHH/JaxHPLean/blob/main/docs/limitations.md#open-conjectures}{open conjectures}.
+
+\chapter{The desiderata}\label{ch:desiderata}
+
+This chapter states what the library claims about a parametrization, and everything after it is
+support. A desideratum is a definition, and a definition claims nothing. Where a mark or a colour
+says that such an entry is done, it means that the entry is written in Lean, not that it is true.
+The sections on proved, refuted and open statements say which is which.
+
+\section{Dense networks: what is studied}
+
+A network is a width family: one description for every width $n$. Training uses half squared error,
+the derivative of the loss in every weight, and an explicit Runge--Kutta method at a base rate that
+stays fixed while the width grows. Euler's method is SGD. The definition
+\cref{def:trained} allows a new sample at every step. The desiderata about training repeat one sample,
+except \cref{des:dense-same-training}.
+
+\section{Dense networks: the desiderata}
+
+Stable initialization (\cref{des:dense-init}) and equivalent parametrizations
+(\cref{des:dense-same-training}) are stated for chains of every depth. The second is listed in
+\cref{ch:dense}, beside the lemma that is stated with it. The other definitions use a
+random draw for one hidden layer with scalar input and output, and they are meaningful for such
+networks only. Feature movement is measured at the input $1$. The last two entries say that a
+bounded network does not explode and that frozen features do not move, so a network cannot be
+reported as both.
+
+\inputleannode{des:dense-init}
+\inputleannode{des:dense-bounded}
+\inputleannode{des:dense-explodes}
+\inputleannode{des:dense-features-move}
+\inputleannode{des:dense-features-frozen}
+\inputleannode{des:dense-residual-factor}
+\inputleannode{des:dense-step-size}
+\inputleannode{des:relu-features-move}
+\inputleannode{thm:bounded-not-explodes}
+\inputleannode{thm:frozen-not-move}
+
+\section{Dense networks: the assumption}
+
+The recipe theorems for the identity activation ask that the network follows one of three
+recipes, up to rescaling the weights. The results for bounded steps, two sections below, ask instead
+that it is a scalar model (\cref{asm:dense-scalar}) with a condition on its exponents. The two
+results for every depth need neither. For a given network each condition is a finite computation,
+so it can be checked and does not have to be believed.
+
+\inputleannode{asm:dense-follows}
+
+\section{Dense networks: proved for every depth}
+
+These two results hold for chains of every depth, with identity or ReLU activations. The first is
+about initialization only. The second compares two networks and does not say how either of them
+trains.
+
+\inputleannode{thm:dense-init}
+\inputleannode{thm:dense-rescaling}
+
+\section{Dense networks: every parametrization whose steps stay bounded}
+
+Three of the recipe results of the next section, \cref{thm:mup-bounded}, \cref{thm:nt-bounded} and
+\cref{thm:nt-frozen}, are proved as instances of results for every width exponent of one hidden
+identity layer with scalar input and output. Training closes in three statistics, and the width
+enters a step only through seven coefficients. If none of them, and not the initial output, grows
+with the width, training has an exact limit under every Runge--Kutta method. The limit starts from
+the draw's own initial output (\cref{thm:bounded-output-limit}). If the initial output vanishes as
+the width grows, the limit is deterministic, and for a rational rate and sample the checker
+computes it on rationals. From it, the checker decides feature learning
+(\cref{thm:bounded-steps-features}). If the initial output does not vanish, the powers of
+$a_2$ and $r$ are negative (\cref{lem:bounded-output-vanishes}), so the features are frozen
+(\cref{thm:bounded-steps-frozen}).
+
+Whenever the exponent of $r$ is negative, the checker computes the fixed residual factor
+exactly (\cref{thm:bounded-steps-residual-factor}), even if the initial output vanishes. A factor
+below one in absolute value proves step-size stability (\cref{thm:bounded-steps-stable}).
+Otherwise the checker proves failure when the target is nonzero or when the input is nonzero
+and the initial output exponent is zero (\cref{thm:bounded-steps-stable-iff}).
+
+On the sample $(0,0)$ every chain has zero residual at every width and step, so every factor
+works (\cref{thm:zero-sample}). For a chain deeper than one hidden layer this holds for any
+weights and says nothing about training. For bounded steps with vanishing initial output, if the first
+limiting step fits the sample, the residual stays zero (\cref{thm:bounded-steps-fit}).
+In both cases factor zero proves stability, even if the polynomial gives a different factor.
+Outside this fixed-factor test, if the initial output vanishes and the limiting residuals
+satisfy $r_0 r_2 \ne r_1^2$, the checker rules out every factor and hence stability
+(\cref{ref:bounded-steps-residual-factor}). Otherwise it leaves both questions open.
+
+The maximal update and neural tangent recipes both have bounded steps. The standard recipe
+fails this test and \cref{thm:sp-explodes} covers it. Bounded steps suffice for a bounded output.
+Whether they are necessary is open.
+
+\inputleannode{asm:dense-scalar}
+\inputleannode{thm:bounded-steps-bounded}
+\inputleannode{thm:bounded-steps-frozen}
+\inputleannode{thm:bounded-steps-features}
+\inputleannode{thm:bounded-steps-residual-factor}
+\inputleannode{thm:bounded-steps-stable}
+\inputleannode{thm:bounded-steps-stable-iff}
+\inputleannode{ref:bounded-steps-residual-factor}
+\inputleannode{thm:bounded-steps-fit}
+\inputleannode{thm:zero-sample}
+\inputleannode{thm:growing-output-explodes}
+
+\section{Dense networks: proved for one hidden layer}
+
+All statements about training in this section are for one hidden layer with scalar input and output, trained on one
+repeated sample. The first group is for the identity activation. The three stable ranges are facts
+about the methods: together with \cref{thm:nt-step-size} they give the stable rates of a network
+under the neural tangent recipe, where the curvature is $2 x^2$.
+\cref{thm:residual-factor-allows-features} shows what \cref{des:dense-residual-factor} leaves
+open. The last two results are for ReLU, and only
+for the first step of SGD at the input $1$, for every network that equals the ReLU network under the
+maximal update recipe up to rescaling the weights. Nothing here is about the training of deeper
+networks.
+
+\inputleannode{thm:mup-bounded}
+\inputleannode{thm:nt-bounded}
+\inputleannode{thm:sp-explodes}
+\inputleannode{thm:mup-features}
+\inputleannode{thm:nt-frozen}
+\inputleannode{thm:nt-residual-factor}
+\inputleannode{thm:residual-factor-allows-features}
+\inputleannode{thm:nt-step-size}
+\inputleannode{thm:euler-range}
+\inputleannode{thm:heun-range}
+\inputleannode{thm:rk4-range}
+\inputleannode{thm:relu-pre-limit}
+\inputleannode{thm:relu-features}
+
+\section{The transformer: what is studied}
+
+The model is a causal transformer with LayerNorm before each branch, squared ReLU and the CompleteP
+factors for $\alpha = 1$, trained by AdamW on cross-entropy from Gaussian weights
+(\cref{def:transformer-law}). All biases start at $0$. The derivation in Appendix D.2 of the
+paper draws them from $\mathcal N(0, I)$ instead. Width and depth grow together along a sequence of shapes. For most
+results on one training step the vocabulary has two tokens. \cref{thm:mlp-upper} holds for every
+vocabulary.
+
+\inputleannode{asm:grows}
+
+\section{The transformer: the desiderata}
+
+The definitions below formalize the three desiderata of Section 6 of the CompleteP paper,
+arXiv:2505.01618v4. They are narrower than the paper: the two-sided form of Desideratum 2, and
+Desideratum 3, concern the first step on one token. Desideratum 2 appears three times: an upper bound for attention at every training time,
+a two-sided bound for the first step on one token, and the lower half of the squared scale that the paper prints. In
+all of them the movement of a branch is measured on a fixed incoming stream. The upper bound for
+attention grows with the sum of the absolute learning rates so far, as \cref{def:causal-cap} shows.
+
+\inputleannode{des:completep-1}
+\inputleannode{des:completep-2-upper}
+\inputleannode{des:completep-2}
+\inputleannode{des:completep-2-printed}
+\inputleannode{des:completep-3}
+
+\section{The transformer: assumptions}
+
+The condition on the parameters of AdamW is a choice of the person who trains. The other one is a
+condition on the random draw. No theorem here shows that it holds with high probability.
+
+\inputleannode{asm:adamw}
+\inputleannode{asm:hidden-active}
+
+
+\section{The transformer: proved}
+
+Desideratum 1 is proved for the whole model. Of Desideratum 2, the upper bound for attention holds at
+every training time, and the two-sided bounds hold for the first step on one token with a binary
+vocabulary and target class $0$. All of them assume zero weight decay. Desideratum 3 is not proved for the transformer. What is proved is
+the argument of the paper for one scalar block, a statement at each finite size whose bound may
+vanish as the shape grows, and a lower bound for the weights of the last MLP. That last bound is for the
+output of the MLP before the factor $1/d$, not for the logits. Lean proves that the probability of
+\cref{asm:hidden-active} together with a failure of the bound tends to zero.
+
+\inputleannode{thm:completep-1}
+\inputleannode{thm:completep-2-upper}
+\inputleannode{thm:completep-2-attention}
+\inputleannode{thm:completep-2-mlp}
+\inputleannode{thm:completep-3-bilinear}
+\inputleannode{thm:completep-3-below-one}
+\inputleannode{thm:completep-3-finite}
+\inputleannode{thm:completep-3-weights}
+
+\section{The transformer: refuted}
+
+Two statements of the paper, as read here, contain mistakes in this model: the printed squared
+scale of Desideratum 2, for attention, and Desideratum 3 for every subset of the parameters. The second is refuted by one
+subset, the output biases of the last MLP. This does not refute Desideratum 3 for whole branches.
+
+\inputleannode{ref:completep-2-printed}
+\inputleannode{ref:completep-3-subsets}
+
+\section{The transformer: open}
+
+Two claims remain conjectures. The first asks for a fixed-rate lower bound at the logits
+for the last whole MLP, including its input LayerNorm. See \cref{thm:final-mlp-local} for
+the missing projection estimate. The second asks whether hidden activity is typical.
+It would remove the condition on the draw in \cref{thm:completep-3-weights}, which measures
+the branch output with its input LayerNorm fixed. Both Lean proofs use \texttt{sorry}.
+
+\inputleannode{open:completep-3}
+\inputleannode{open:hidden-active-typical}
+
+\chapter{Network-free foundations}
+
+Mathematics that mentions no network: the mean square of a vector and two Gaussian lemmas, explicit
+Runge--Kutta methods, and AdamW. Every other chapter uses it, and it uses none of them.
+
+\section{Mean square and Gaussian sums}
+
+The mean square of a vector is the mean of its squared coordinates. Its square root is the root mean
+square (\cref{def:rms}). Both averages make sense on any finite index set. The two lemmas about
+Gaussian numbers are behind every exact formula for an expected mean square in this blueprint.
+
+\inputleannode{def:mean-square}
+\inputleannode{def:has-mean}
+\inputleannode{lem:gaussian-row}
+\inputleannode{lem:relu-second-moment}
+
+\section{Runge--Kutta methods}\label{ch:rk}
+
+\subsection{Steps}
+
+A step is defined for any vector field, with the step size as part of the field. The lemma on linear
+maps is the main tool of this blueprint for Runge--Kutta training: it moves a step on all weights to
+a step on a few numbers, and \cref{thm:run-map} does the same for a whole run.
+
+\subsubsection{One step}
+\inputleannode{def:tableau}
+\inputleannode{def:rk-step}
+\inputleannode{lem:rk-step-map}
+\subsubsection{A run}
+\inputleannode{def:rk-run}
+\inputleannode{thm:run-map}
+
+\subsection{Linear flows and stability polynomials}
+
+On a linear flow a step multiplies the error by a polynomial of the method. The stable ranges
+\cref{thm:euler-range}, \cref{thm:heun-range} and \cref{thm:rk4-range} come from these three
+polynomials. The order of accuracy of a method on nonlinear problems is not proved here.
+
+\inputleannode{def:rk-stability}
+\inputleannode{lem:rk-linear}
+\inputleannode{lem:euler-polynomial}
+\inputleannode{lem:heun-polynomial}
+\inputleannode{lem:rk4-polynomial}
+
+\section{AdamW}\label{ch:adamw}
+
+\subsection{Steps and coordinates}
+
+The optimizer works over the real numbers, with bias correction and with $\epsilon$ outside the square
+root. The invariance theorem holds for every gradient function. The displacement bound is what makes
+bounds at every training time possible. Nothing says that its constant is the best one.
+
+\inputleannode{def:adamw-step}
+\inputleannode{def:adamw-train}
+\inputleannode{lem:adamw-first}
+\inputleannode{thm:adamw-rescaling}
+\inputleannode{lem:adamw-displacement}
+
+\chapter{Dense networks}
+
+\section{Dense networks of any depth}\label{ch:dense}
+
+\subsection{Chains of layers}
+
+A chain is described by integers: twice the powers of $n$ in its multipliers, in its standard
+deviations and in its learning rates. The three recipes are conditions on these integers.
+Recognizing a recipe says nothing about training by itself.
+
+\inputleannode{def:dense-layer}
+\inputleannode{def:valid}
+\inputleannode{def:dense-eval}
+\inputleannode{def:dense-recipe}
+
+\subsection{Stable initialization}
+
+The expected mean square of every layer is known exactly at every finite width. So the criterion on the
+exponents is exact in both directions. This is a statement about expected values at initialization.
+It does not say that the mean square of a single draw is close to its expected value.
+
+\inputleannode{def:gaussian-block}
+\inputleannode{def:gaussian-run}
+\inputleannode{def:dense-law}
+\inputleannode{thm:dense-mean-square}
+\inputleannode{def:dense-criterion}
+\inputleannode{thm:dense-criterion}
+
+\subsection{Loss, flow and rescaling}
+
+These definitions are the parts of \cref{def:trained} and of \cref{thm:dense-rescaling}.
+
+\inputleannode{def:dense-loss}
+\inputleannode{def:dense-field}
+\inputleannode{def:trained}
+\inputleannode{def:same-scaling}
+\inputleannode{des:dense-same-training}
+\inputleannode{lem:rescaling}
+
+\section{The linear network}\label{ch:linear}
+
+\subsection{Model and estimates}
+
+\subsubsection{The model}
+
+The network has one hidden layer of $n$ units with the identity activation, and scalar input and
+output. It is the toy model in which training can be solved. Nothing in this section covers more
+layers or other activations.
+
+\inputleannode{def:linear-param}
+\inputleannode{def:linear-output}
+\inputleannode{def:linear-sp}
+\inputleannode{def:linear-nt}
+\inputleannode{def:linear-mup}
+\inputleannode{def:linear-law}
+\inputleannode{def:linear-init}
+\inputleannode{def:linear-step}
+\inputleannode{def:linear-train}
+
+\subsubsection{Training closes in three statistics}
+
+Three averages of the weights determine the output, and their values after a step depend only on their
+values before it. The identity is exact at every width. All limits below follow from it.
+
+\inputleannode{def:linear-stats}
+\inputleannode{def:linear-stats-step}
+\inputleannode{thm:linear-closure}
+
+\subsubsection{The random draw at large width}
+
+The facts about the random draw behind the limits below. Two averages of a draw tend to $1$. The third tends to $0$,
+but multiplied by $\sqrt n$ it stays random, and the last lemma says that it does not gather near
+any point.
+
+\inputleannode{lem:gram-tail}
+\inputleannode{lem:limit-concentrated}
+\inputleannode{lem:limit-tight}
+\inputleannode{lem:anti-concentration}
+
+\subsubsection{What one step changes}
+
+Laziness compares the Taylor remainder of a step with its linear part. For this network both are
+explicit.
+
+\inputleannode{def:linear-movement}
+\inputleannode{def:linear-tangent}
+\inputleannode{def:linear-remainder}
+\inputleannode{lem:linear-step-observables}
+
+\subsection{Training under SGD}
+
+\subsubsection{Maximal update under SGD}
+
+At a fixed learning rate the output and the feature movement have limits at every step. In the limit
+the first step is linear, so laziness can fail only from the second step on. It fails at each step
+whose limiting remainder is not zero. For one repeated sample $(1, y)$ with $y \ne 0$, at every
+rate other than $0$ and $\frac12$, this is checked for the second step.
+
+\inputleannode{def:mup-limit}
+\inputleannode{thm:linear-mup-init}
+\inputleannode{thm:linear-mup-limit}
+\inputleannode{thm:linear-mup-movement}
+\inputleannode{lem:linear-mup-first-movement}
+\inputleannode{thm:linear-mup-taylor}
+\inputleannode{lem:linear-mup-first-linear}
+\inputleannode{thm:linear-mup-not-lazy}
+\inputleannode{thm:linear-mup-second-step}
+
+\subsubsection{Neural tangent and standard under SGD}
+
+Under neural tangent the network follows gradient descent with a fixed kernel, and the movement of
+its hidden features vanishes. The number of steps is fixed while the width grows. Under the standard
+parametrization a fixed nonzero learning rate is too large: on a sample with nonzero input, one step
+is enough for the output at every nonzero input to diverge.
+
+\inputleannode{thm:linear-nt-init}
+\inputleannode{thm:linear-nt-kernel}
+\inputleannode{thm:linear-nt-frozen}
+\inputleannode{thm:linear-nt-lazy}
+\inputleannode{thm:linear-sp-unstable}
+
+\subsection{Runge--Kutta training}
+
+
+
+The same picture for every explicit method, under maximal update and neural tangent. The limits are again at a fixed rate and a fixed number
+of steps. There is no Runge--Kutta version of the results on Taylor remainders or of the
+divergence of the standard parametrization.
+
+\subsubsection{Training and closure}
+\inputleannode{def:linear-rk-train}
+\inputleannode{thm:linear-rk-closure}
+\subsubsection{Maximal update}
+\inputleannode{thm:linear-rk-mup-limit}
+\inputleannode{thm:linear-rk-mup-movement}
+\inputleannode{def:first-movement}
+\subsubsection{Neural tangent}
+\inputleannode{thm:linear-rk-nt-kernel}
+\inputleannode{thm:linear-rk-nt-residual}
+\inputleannode{thm:linear-rk-nt-bounded}
+\inputleannode{thm:linear-rk-nt-frozen}
+
+\subsection{From chains to bounded steps}
+\subsubsection{From a declared chain to the linear network}
+
+This subsection ties the chains of \cref{ch:dense} to the model of this section. With it the results above
+become the statements of \cref{ch:desiderata} about every chain that follows a recipe.
+
+\inputleannode{def:scalar-spec}
+\inputleannode{def:trains-as}
+\inputleannode{thm:trains-as}
+
+\subsubsection{Every width exponent whose steps stay bounded}
+
+The recipes fix the four integers of \cref{def:scalar-spec}. This subsection allows any four.
+When no step coefficient and not the initial output grows with the width, training has an exact
+limit, started from the draw's own initial output. If the initial output vanishes, the limit is
+deterministic, and for a rational rate and sample it is computed on rational numbers.
+
+\inputleannode{def:bounded-steps}
+\inputleannode{def:bounded-steps-freezes}
+\inputleannode{lem:bounded-output-vanishes}
+\inputleannode{def:bounded-limit-coef}
+\inputleannode{def:bounded-limit-coef-rat}
+\inputleannode{def:bounded-limit-train}
+\inputleannode{def:bounded-limit-movement}
+\inputleannode{def:bounded-limit-residual}
+\inputleannode{lem:bounded-limit-cast}
+\inputleannode{thm:bounded-output-limit}
+\inputleannode{thm:bounded-movement-limit}
+
+\subsubsection{One factor per sample}
+
+Under the neural tangent recipe the first step fixes the factor on a sample other than $(0, 0)$,
+so no second factor describes the same residual. This is a case of the same uniqueness for every
+width exponent whose steps stay bounded, on a nonzero target, or on a nonzero input when the
+initial output does not shrink with the width.
+
+\inputleannode{lem:nt-factor-unique}
+
+\section{One hidden ReLU layer}\label{ch:relu}
+
+\subsection{The first step of SGD}
+
+This section covers maximal update, scalar output and the input $1$. The limit of the feature movement
+is for the hidden preactivations and for the first step only. Later steps are not treated.
+
+\subsubsection{The network and its update}
+\inputleannode{def:relu-network}
+\inputleannode{def:relu-step}
+\subsubsection{Limits at initialization and after one step}
+\inputleannode{lem:pair-limit}
+\inputleannode{thm:relu-init}
+\inputleannode{thm:relu-movement}
+
+\section{Gaussian residual networks}\label{ch:gaussian}
+
+\subsection{Exact expected mean square}
+
+Residual blocks with one hidden ReLU layer, fresh Gaussian matrices, and any positive widths. All
+results in this section are about expected values at initialization. There is no LayerNorm, no
+attention and no training.
+
+\inputleannode{lem:gaussian-block-mean}
+\inputleannode{thm:gaussian-mean-square}
+\inputleannode{thm:gaussian-displacement}
+
+\subsection{Large depth}
+
+The square of the branch scale times the depth decides the limit. At the scale $1/L$ the expected
+displacement from the input tends to zero.
+
+\inputleannode{thm:gaussian-depth-limit}
+\inputleannode{thm:gaussian-skip-limit}
+\inputleannode{thm:gaussian-uniform}
+
+\section{The residual-chain checker}\label{ch:checker}
+
+\subsection{Claims, check and soundness}
+
+A small program multiplies growth factors along a chain of residual nodes. Its answer is worth as much as
+the moment claims that a person makes about the branches, and these have to be proved separately. One
+small chain shows this being done. The checker is not used for the transformer.
+
+\inputleannode{def:checker-node}
+\inputleannode{def:checker-check}
+\inputleannode{def:checker-factor}
+\inputleannode{def:checker-contracts}
+\inputleannode{thm:checker-soundness}
+\inputleannode{thm:checker-example}
+
+\chapter{Constrained layers}
+
+Many symmetric and equivariant layers read their weights as a fixed linear function of fewer free
+parameters. Training such a layer is training the full weights with a preconditioner. All of it
+rests on one fact: a linear map that carries one field to another carries every iterate of every
+explicit Runge--Kutta method (\cref{thm:run-map}). Two implementations with the same
+preconditioner and the same initial law give the same law of the weights after every step, under
+the same method and backward pass, if the maps involved are measurable. Conversely, if they start
+from the same weights and agree after one step for every constant backward pass, their
+preconditioners agree. This is proved for SGD and for every explicit method with one final weight
+per stage whose final weights do not sum to zero. Agreement of the laws alone is not shown to force
+it. The last result is
+arithmetic: it says what would follow for tensor-product layers if their features met its
+hypotheses, which is not proved here.
+
+\section{Training through a linear constraint}
+
+\inputleannode{def:coordinate-field}
+\inputleannode{thm:constrained-factor}
+\inputleannode{thm:constrained-run}
+\inputleannode{thm:gradient-constrained}
+\inputleannode{thm:constrained-same-law}
+\inputleannode{thm:constrained-rate-necessary}
+\inputleannode{thm:constrained-rate-necessary-rk}
+
+\section{Tied weights}
+
+\inputleannode{def:tie}
+\inputleannode{def:orbit-size}
+\inputleannode{thm:tied-training}
+\inputleannode{thm:tied-needs-invariance}
+
+\section{One layer linear in its parameters}
+
+\inputleannode{thm:parameter-linear-sum-sq}
+\inputleannode{thm:no-common-adam-rate}
+
+\chapter{The transformer}
+
+\section{The transformer model}\label{ch:transformer}
+
+\subsection{Shape and CompleteP factors}
+
+$N$ is the width, $L$ the depth, $N_0$ and $L_0$ those of the base model, $d = L/L_0$ the depth ratio and
+$v$ the base variance. Lean cannot compare the table of factors with the paper.
+
+\inputleannode{def:shape}
+\inputleannode{def:base}
+\inputleannode{def:depth-ratio}
+\inputleannode{def:completep-table}
+
+\subsection{Forward pass}
+
+Head dimension and number of heads can change with the shape. The slopes of the attention scores are
+given numbers and are not trained.
+
+\inputleannode{def:layernorm}
+\inputleannode{def:attention}
+\inputleannode{def:mlp}
+\inputleannode{def:transformer-block}
+\inputleannode{def:logits}
+
+\subsection{Initialization and optimizer}
+
+\cref{def:transformer-loss} and \cref{def:transformer-train} are built from these definitions. The key
+biases show that a statement about every single tensor would be false.
+
+\subsubsection{The law, gradient and loss}
+\inputleannode{def:transformer-law}
+\inputleannode{def:transformer-gradient}
+\inputleannode{def:optimizer-groups}
+\inputleannode{def:transformer-loss}
+\subsubsection{Training and invariance}
+\inputleannode{def:transformer-train}
+\inputleannode{thm:loss-contdiff}
+\inputleannode{thm:key-bias}
+
+\subsection{Branches, paths and Taylor remainders}
+
+These words are used in all results on training. A branch is a whole attention or MLP branch with its
+own LayerNorm. A path moves the weights of one branch only.
+
+\subsubsection{Branches and inputs}
+\inputleannode{def:rms}
+\inputleannode{def:residual-group}
+\inputleannode{def:residual-branch}
+\inputleannode{def:incoming}
+\subsubsection{Paths and remainders}
+\inputleannode{def:group-path}
+\inputleannode{def:tangent}
+\inputleannode{def:remainder}
+\subsubsection{The binary task}
+\inputleannode{def:binary-shape}
+\inputleannode{def:singleton-step}
+\inputleannode{lem:branch-chain}
+
+\section{Desideratum 1: stable initialization}\label{ch:init}
+
+\subsection{Second moments along the depth}
+
+The output matrix of each branch is independent of everything that reaches it. So the cross term with the
+stream vanishes, and the second moments of the branches add up.
+
+\inputleannode{lem:embedding-mean-square}
+\inputleannode{lem:attention-init}
+\inputleannode{lem:mlp-init}
+\inputleannode{lem:stream-excess}
+
+\subsection{One event for the whole forward pass}
+
+The failure event covers every position, every depth and every logit at once. The finite bound is explicit
+and can be larger than one at small sizes. Vocabulary and sequence length stay fixed in the limit.
+Nothing here is about training.
+
+\subsubsection{The event and its components}
+\inputleannode{def:init-failure}
+\inputleannode{lem:hidden-mean-square}
+\inputleannode{lem:initial-logit}
+\subsubsection{Finite and limiting bounds}
+\inputleannode{thm:init-bound}
+\inputleannode{thm:init-limit}
+
+\section{Desideratum 2: upper bounds}\label{ch:upper}
+
+\subsection{Attention at every training time}
+
+For one branch chosen before the draw, one event of the random draw covers all data, all rate schedules and all training times. After that the
+argument is deterministic. The bound grows with the sum of the absolute rates, and it assumes zero weight decay. The
+movement is that of one branch on a fixed incoming stream.
+
+\inputleannode{def:training-budget}
+\inputleannode{lem:training-budget}
+\inputleannode{lem:gaussian-operator}
+\inputleannode{def:causal-cap}
+\inputleannode{lem:causal-perturbation}
+\inputleannode{def:attention-movement}
+\inputleannode{thm:attention-upper}
+
+\subsection{The printed scale}
+
+Between two training times whose budgets (\cref{def:training-budget}) stay below a fixed bound, and
+on the same incoming stream, the upper bound on the root mean square over the channels is of order
+$1/d$. So the mean squared movement is at most of order $1/d^2$, and $L$ times it tends to zero in
+probability. This is an upper bound only. The lower bound of order $\eta/d$ for a share of the
+channels is the separate first-step result \cref{thm:attention-two-sided}. This theorem is the
+content of \cref{ref:completep-2-printed}.
+
+\inputleannode{thm:printed-scale}
+
+\subsection{MLP}
+
+For an MLP the bound at every training time covers only the output biases. The bound for the whole MLP is
+for the first step on one token, with any vocabulary and target. The difficult part is the learned
+input normalization, because its gradient depends on the same matrix that it then acts on.
+
+\inputleannode{thm:mlp-bias-upper}
+\inputleannode{lem:resample-observed}
+\inputleannode{lem:hidden-adjoint}
+\inputleannode{lem:norm-moment}
+\inputleannode{lem:mlp-rate-bounds}
+\inputleannode{thm:mlp-upper}
+
+\section{Desideratum 2: two-sided bounds at the first step}\label{ch:two-sided}
+
+\subsection{The gradient that reaches a branch}
+
+On one token a branch acts on the loss only through its output. The gradient there is nearly the same for
+every branch of a deep network, it has a fixed scale, and it is spread over the channels. Everything in this
+subsection is for a binary vocabulary, one token and target class $0$, except \cref{def:bias-mass},
+\cref{lem:bias-mass-descent} and \cref{lem:jacobian-drift}, which are more
+general.
+
+\subsubsection{Gradients and descent}
+\inputleannode{def:scaled-bias-grad}
+\inputleannode{def:bias-mass}
+\inputleannode{def:margin-slope}
+\inputleannode{lem:bias-mass-descent}
+\subsubsection{Drift and the final gradient}
+\inputleannode{lem:jacobian-drift}
+\inputleannode{lem:gradient-drift}
+\inputleannode{lem:final-gradient}
+\subsubsection{The interior signal and its bounds}
+\inputleannode{lem:interior-signal}
+\inputleannode{lem:local-control}
+\inputleannode{lem:bounded-gradient}
+\inputleannode{lem:sparse-gradient}
+
+\subsection{Attention}
+
+The result says that a fixed share of the channels moves by an amount between two constants times
+$\eta/d$. It does not say that all channels do. The branch is chosen before the draw, and the rate is
+fixed and small.
+
+\subsubsection{Counting coordinates}
+\inputleannode{def:local-change}
+\inputleannode{def:coordinate-fraction}
+\inputleannode{lem:band-of-mean}
+\subsubsection{Movement bounds}
+\inputleannode{lem:attention-remainder}
+\inputleannode{lem:attention-scale}
+\inputleannode{thm:attention-two-sided}
+
+\subsection{MLP}
+
+Here one draw serves all small rates at once. The gates of the squared ReLU can change a lot for a few hidden
+units, and the proof has to show that these few units cannot cancel the signal.
+
+\inputleannode{lem:mlp-sparse-remainder}
+\inputleannode{lem:mlp-masked-movement}
+\inputleannode{thm:mlp-two-sided}
+
+\subsection{Almost all layers of one draw}
+
+The results above are for one branch chosen in advance. A counting argument extends them to all but a
+vanishing share of the layers of one draw. It does not give every layer.
+
+\inputleannode{def:share}
+\inputleannode{lem:share-limit}
+\inputleannode{thm:mlp-all-layers}
+\inputleannode{thm:attention-all-layers}
+
+\section{Desideratum 3: Taylor remainders}\label{ch:remainder}
+
+\subsection{The bilinear block}
+
+The argument of the paper for one scalar block, for every branch scale. It is an example and not a
+result about the transformer. \cref{thm:completep-3-bilinear} and \cref{thm:completep-3-below-one} insert
+the scales of the paper.
+
+\inputleannode{def:bilinear-ratio}
+\inputleannode{thm:bilinear-ratio}
+
+\subsection{Whole branches at finite size}
+
+With at least two channels, every branch gets a signal (\cref{thm:branch-signal}) and, at almost every
+fixed rate, is nonlinear at each finite size, as \cref{thm:completep-3-finite} says.
+These results have no bound that survives when the shape grows, so they do not prove Desideratum 3.
+
+\inputleannode{thm:hidden-ratio}
+\inputleannode{lem:margin-gradient}
+\inputleannode{thm:branch-signal}
+\inputleannode{lem:generic-rate}
+
+\subsection{The last MLP, measured at the logits}
+
+For the last MLP the remainder at the logits is at most of order $\eta$ times the tangent. If it is also
+at least a fixed fraction of the tangent at a fixed rate is the open question
+\cref{open:completep-3}. The last theorem reduces that question to the remainder of the MLP itself, seen
+through the initial LayerNorm and readout.
+
+\subsubsection{The logits and their projection}
+\inputleannode{def:final-logits}
+\inputleannode{def:final-data}
+\inputleannode{lem:final-data}
+\inputleannode{lem:final-logit-projection}
+\subsubsection{Upper bounds and the local criterion}
+\inputleannode{thm:final-mlp-upper}
+\inputleannode{thm:final-mlp-vanishing-rate}
+\inputleannode{def:projected-error}
+\inputleannode{thm:final-mlp-local}
+
+\subsection{Lazy cases}
+
+Two cases in which an update is lazy. One subset of the parameters is lazy at every fixed rate, which
+gives \cref{ref:completep-3-subsets}. The other case uses a batch that \cref{des:completep-3} does not
+allow: if the labels nearly match the prediction, every whole branch is nearly linear. Those labels are chosen from the initial prediction, so this does not
+speak about ordinary data.
+
+\inputleannode{def:final-bias-logits}
+\inputleannode{lem:final-bias-control}
+\inputleannode{thm:bias-lazy}
+\inputleannode{def:near-match}
+\inputleannode{thm:matched-labels}
+
+\section{Desideratum 3: the weights of the last MLP}\label{ch:weights}
+
+\subsection{The remainder as a sum over hidden units}
+
+The matrices and biases of the last MLP move, and its input LayerNorm stays fixed. The negative dot
+product of the Taylor remainder and the loss gradient is a sum over the hidden units. Each term
+is at least the sum of a part that is odd in the backward signal and a part that is nonnegative.
+
+\inputleannode{def:weight-step}
+\inputleannode{def:unit-term}
+\inputleannode{lem:unit-lower}
+\inputleannode{lem:weight-dot}
+\inputleannode{def:remainder-dot}
+
+\subsection{Concentration on good draws}
+
+Resampling the down matrix makes the backward signals independent up to one common multiple of the
+hidden activations, and the nonnegative parts add up.
+This needs a list of conditions on the draw. One of them is \cref{asm:hidden-active}, which is not
+proved to be typical. Another is \cref{def:decoupled}, which \cref{lem:decoupled-law} proves to be typical. The final result is
+\cref{thm:completep-3-weights}. It is a lower bound of order $\eta^3$ for the remainder in the output of the MLP
+before the factor $1/d$, and it does not reach the logits.
+
+\inputleannode{def:decoupled}
+\inputleannode{lem:decoupled-law}
+\inputleannode{lem:unit-sum}
+\inputleannode{def:weight-data}
+\inputleannode{lem:weight-law}
+\inputleannode{lem:weight-data}

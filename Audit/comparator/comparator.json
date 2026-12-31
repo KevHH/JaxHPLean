@@ -1,0 +1,31 @@
+{
+  "challenge_module": "Challenge",
+  "solution_module": "Solution",
+  "theorem_names": [
+    "JaxHPLean.Desiderata.Dense.stable_init_iff",
+    "JaxHPLean.Desiderata.Dense.mup_stays_bounded",
+    "JaxHPLean.Desiderata.Dense.nt_stays_bounded",
+    "JaxHPLean.Desiderata.Dense.sp_explodes",
+    "JaxHPLean.Desiderata.Dense.mup_features_move_iff",
+    "JaxHPLean.Desiderata.Dense.nt_features_frozen",
+    "JaxHPLean.Desiderata.Dense.nt_residual_factor",
+    "JaxHPLean.Desiderata.Dense.nt_step_size_stable_iff",
+    "JaxHPLean.RungeKutta.euler_stable_iff",
+    "JaxHPLean.RungeKutta.heun_stable_iff",
+    "JaxHPLean.RungeKutta.rk4_stable_iff",
+    "JaxHPLean.Desiderata.Dense.rescaled_trains_alike",
+    "JaxHPLean.Desiderata.Dense.residual_factor_allows_features",
+    "JaxHPLean.Desiderata.Dense.bounded_stays_bounded",
+    "JaxHPLean.Desiderata.Dense.bounded_features_frozen",
+    "JaxHPLean.Desiderata.Dense.bounded_features_move_iff",
+    "JaxHPLean.Desiderata.Dense.bounded_not_residual_factor",
+    "JaxHPLean.Desiderata.Dense.growing_output_explodes",
+    "JaxHPLean.Desiderata.Dense.relu_features_move_iff"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

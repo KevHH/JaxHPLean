@@ -1,0 +1,41 @@
+{
+  "initialization": "independent_centered_gaussian",
+  "layers": [
+    {
+      "activation": "relu",
+      "forward": 0,
+      "init_std": 0,
+      "input": 1,
+      "output": "n",
+      "rate_exponent": 2
+    },
+    {
+      "activation": "identity",
+      "forward": 0,
+      "init_std": -2,
+      "input": "n",
+      "output": 1,
+      "rate_exponent": -2
+    }
+  ],
+  "learning_rate": "1/10",
+  "loss": "sum_half_squared_error",
+  "optimizer": {
+    "a": [
+      []
+    ],
+    "b": [
+      "1"
+    ],
+    "method": "explicit_runge_kutta"
+  },
+  "repeated_sample": {
+    "input": [
+      "1"
+    ],
+    "target": [
+      "7/10"
+    ]
+  },
+  "schema": 2
+}

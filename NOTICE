@@ -1,0 +1,29 @@
+JaxHPLean
+Copyright (c) 2026 The JaxHPLean contributors
+
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+No Lean or Python file of this repository is adapted from another project, except as
+listed below.
+
+The website
+https://kevhh.github.io/JaxHPLean/, served from the branch gh-pages and generated into
+site/, which is not tracked, is made by LeanBrowse and bundles KaTeX:
+  LeanBrowse, copyright 2026 Kevin Han Huang
+  https://github.com/KevHH/LeanBrowse
+  Licensed under the Apache License, Version 2.0.
+  KaTeX 0.19.1, copyright (c) 2013-2020 Khan Academy and other contributors
+  https://github.com/KaTeX/KaTeX
+  Licensed under the MIT License. Unmodified except for one change in katex.min.js,
+  which LeanBrowse marks.
+  The KaTeX fonts, copyright (c) 2009-2010 Design Science, Inc. and
+  (c) 2014-2018 Khan Academy
+  Licensed under the SIL Open Font License, Version 1.1.
+The website keeps LeanBrowse's LICENSE and NOTICE as LICENSE and NOTICE, with the full
+licence texts of KaTeX and its fonts in vendor/katex/.
+
+cliquefree
+https://github.com/ed359/cliquefree
+commit 40a7ec158d5f88bb23f16ad1d13c74814082a095
+Licensed under the Apache License, Version 2.0.
+  lean/AxiomAudit.lean         adapted in Audit/Axioms.lean
